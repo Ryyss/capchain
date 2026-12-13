@@ -1,87 +1,297 @@
-"""Append-only provenance records with Merkle-style SHA-256 commitments."""
+"""Append-only provenance log with an RFC 6962 Merkle tree (CapChain ProvChain, toy scale).
+
+What changed from the first version (kept as ``src/naive.py:NaiveMerkleLog``):
+
+1. Domain-separated hashing, as in Certificate Transparency (RFC 6962):
+       leaf hash  = SHA-256(0x00 || leaf bytes)
+       node hash  = SHA-256(0x01 || left || right)
+   Without the prefixes a 64-byte "leaf" can be the two children of an inner
+   node, so a proof for a record that was never logged can verify
+   (second-preimage attack).
+
+2. No duplication of an odd last node. The tree splits at the largest power
+   of two below n, like RFC 6962. Duplicating the last node made a log of
+   [a, b, c] and a log of [a, b, c, c] have the same root.
+
+3. ``verify_proof`` and ``verify_consistency`` are standalone functions. A
+   reader who only holds a published root checks a record with O(log n)
+   hashes and never has to trust the log object.
+
+4. Each record carries ``seq`` and ``prev_root`` (the root of every earlier
+   record), like the paper's ProvChain entry (op, h(data), tau_id,
+   prev_root, sigma).
+
+``verify_integrity()`` is still here, but it is only a self-check: anyone
+who can edit the records can also redo the cached hashes. Rewrites are
+caught by ``src/auditor.py:RootAuditor``, which keeps signed roots outside
+this object.
+
+``append(actor, action, field_name, allowed)`` and the ``records`` list keep
+the shape that ``src/reducer.py`` and the benchmark use.
+"""
+
+from __future__ import annotations
 
 import hashlib
 import json
 import time
+from typing import Any, Callable, Sequence
+
+LEAF_PREFIX = b"\x00"
+NODE_PREFIX = b"\x01"
+EMPTY_ROOT = hashlib.sha256(b"").hexdigest()
+
+
+# --------------------------------------------------------------- hashing
+
+
+def canonical_record_bytes(record: dict[str, Any]) -> bytes:
+    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def leaf_hash(data: bytes) -> str:
+    """RFC 6962 leaf hash of raw bytes, as hex."""
+    return hashlib.sha256(LEAF_PREFIX + data).hexdigest()
+
+
+def record_leaf_hash(record: dict[str, Any]) -> str:
+    return leaf_hash(canonical_record_bytes(record))
+
+
+def node_hash(left: str, right: str) -> str:
+    """RFC 6962 inner-node hash of two hex child hashes, as hex."""
+    return hashlib.sha256(
+        NODE_PREFIX + bytes.fromhex(left) + bytes.fromhex(right)
+    ).hexdigest()
+
+
+def _split(n: int) -> int:
+    """Largest power of two strictly smaller than n (n >= 2)."""
+    k = 1
+    while k << 1 < n:
+        k <<= 1
+    return k
+
+
+def merkle_root(leaf_hashes: Sequence[str]) -> str:
+    """Merkle Tree Hash (RFC 6962 section 2.1) of a list of leaf hashes."""
+    n = len(leaf_hashes)
+    if n == 0:
+        return EMPTY_ROOT
+    if n == 1:
+        return leaf_hashes[0]
+    k = _split(n)
+    return node_hash(merkle_root(leaf_hashes[:k]), merkle_root(leaf_hashes[k:]))
+
+
+def inclusion_proof(leaf_hashes: Sequence[str], index: int) -> list[str]:
+    """Audit path for leaf ``index`` (RFC 6962 section 2.1.1), leaf to root."""
+    n = len(leaf_hashes)
+    if not 0 <= index < n:
+        raise IndexError("leaf index out of range")
+    if n == 1:
+        return []
+    k = _split(n)
+    if index < k:
+        return inclusion_proof(leaf_hashes[:k], index) + [merkle_root(leaf_hashes[k:])]
+    return inclusion_proof(leaf_hashes[k:], index - k) + [merkle_root(leaf_hashes[:k])]
+
+
+def consistency_proof(leaf_hashes: Sequence[str], old_size: int) -> list[str]:
+    """Proof that the first ``old_size`` leaves are a prefix of all leaves
+    (RFC 6962 section 2.1.2)."""
+    n = len(leaf_hashes)
+    if not 0 <= old_size <= n:
+        raise ValueError("old_size out of range")
+    if old_size in (0, n):
+        return []
+    return _subproof(old_size, list(leaf_hashes), True)
+
+
+def _subproof(m: int, leaves: list[str], complete: bool) -> list[str]:
+    n = len(leaves)
+    if m == n:
+        return [] if complete else [merkle_root(leaves)]
+    k = _split(n)
+    if m <= k:
+        return _subproof(m, leaves[:k], complete) + [merkle_root(leaves[k:])]
+    return _subproof(m - k, leaves[k:], False) + [merkle_root(leaves[:k])]
+
+
+# ---------------------------------------------------------- verification
+
+
+def _is_index(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _to_leaf_hash(leaf: dict | bytes | bytearray) -> str:
+    if isinstance(leaf, dict):
+        return record_leaf_hash(leaf)
+    if isinstance(leaf, (bytes, bytearray)):
+        return leaf_hash(bytes(leaf))
+    raise TypeError("leaf must be a record dict or raw leaf bytes")
+
+
+def verify_proof(
+    leaf: dict | bytes,
+    index: int,
+    proof: Sequence[str],
+    root: str,
+    size: int,
+) -> bool:
+    """Check that ``leaf`` sits at ``index`` in the tree of ``size`` leaves
+    whose root is ``root``. Uses only the arguments, never the log object.
+
+    ``leaf`` is the record dict (or the raw leaf bytes). Algorithm from
+    RFC 9162 section 2.1.3.2. Costs len(proof) = O(log size) hashes.
+    """
+    try:
+        if not (_is_index(index) and _is_index(size) and 0 <= index < size):
+            return False
+        fn, sn = index, size - 1
+        r = _to_leaf_hash(leaf)
+        for p in proof:
+            if sn == 0:
+                return False
+            if fn & 1 or fn == sn:
+                r = node_hash(p, r)
+                if not fn & 1:
+                    while not fn & 1 and fn != 0:
+                        fn >>= 1
+                        sn >>= 1
+            else:
+                r = node_hash(r, p)
+            fn >>= 1
+            sn >>= 1
+        return sn == 0 and r == root
+    except (ValueError, TypeError):  # bad hex or wrong types: not a valid proof
+        return False
+
+
+def verify_consistency(
+    old_size: int,
+    new_size: int,
+    old_root: str,
+    new_root: str,
+    proof: Sequence[str],
+) -> bool:
+    """Check that the tree with ``old_root`` is a prefix of the tree with
+    ``new_root``: nothing earlier was edited, removed or reordered, only
+    appended (RFC 9162 section 2.1.4.2)."""
+    try:
+        if not (_is_index(old_size) and _is_index(new_size)):
+            return False
+        if not 0 <= old_size <= new_size:
+            return False
+        if old_size == new_size:
+            return len(proof) == 0 and old_root == new_root
+        if old_size == 0:
+            return len(proof) == 0 and old_root == EMPTY_ROOT
+        path = list(proof)
+        if old_size & (old_size - 1) == 0:  # exact power of two
+            path = [old_root] + path
+        if not path:
+            return False
+        fn, sn = old_size - 1, new_size - 1
+        while fn & 1:
+            fn >>= 1
+            sn >>= 1
+        fr = sr = path[0]
+        for c in path[1:]:
+            if sn == 0:
+                return False
+            if fn & 1 or fn == sn:
+                fr = node_hash(c, fr)
+                sr = node_hash(c, sr)
+                if not fn & 1:
+                    while not fn & 1 and fn != 0:
+                        fn >>= 1
+                        sn >>= 1
+            else:
+                sr = node_hash(sr, c)
+            fn >>= 1
+            sn >>= 1
+        return fr == old_root and sr == new_root and sn == 0
+    except (ValueError, TypeError):
+        return False
+
+
+# -------------------------------------------------------------------- log
 
 
 class MerkleLog:
-    def __init__(self):
+    """Append-only access log. Same call shape as before for the reducer."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
         self.records: list[dict] = []
-        self._leaf_hashes: list[str] = []
+        self._leaf_hashes: list[str] = []  # cache; not a security boundary
+        self._clock = clock
 
-    @staticmethod
-    def _hash_record(record: dict) -> str:
-        canonical_record = json.dumps(
-            record, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        return hashlib.sha256(canonical_record).hexdigest()
+    def __len__(self) -> int:
+        return len(self.records)
 
-    @staticmethod
-    def _hash_parent(left: str, right: str) -> str:
-        return hashlib.sha256(bytes.fromhex(left) + bytes.fromhex(right)).hexdigest()
+    @property
+    def size(self) -> int:
+        return len(self.records)
 
-    @classmethod
-    def _root_from_hashes(cls, hashes: list[str]) -> str:
-        if not hashes:
-            return hashlib.sha256(b"").hexdigest()
-        level = hashes
-        while len(level) > 1:
-            next_level = []
-            for index in range(0, len(level), 2):
-                left = level[index]
-                right = level[index + 1] if index + 1 < len(level) else left
-                next_level.append(cls._hash_parent(left, right))
-            level = next_level
-        return level[0]
-
-    def append(
-        self, actor: str, action: str, field_name: str, allowed: bool
-    ) -> int:
+    def append(self, actor: str, action: str, field_name: str, allowed: bool) -> int:
         record = {
+            "seq": len(self.records),
             "actor": actor,
             "action": action,
             "field_name": field_name,
             "allowed": allowed,
-            "timestamp": time.time(),
+            "timestamp": self._clock(),
+            "prev_root": merkle_root(self._leaf_hashes),
         }
         self.records.append(record)
-        self._leaf_hashes.append(self._hash_record(record))
-        return len(self.records) - 1
+        self._leaf_hashes.append(record_leaf_hash(record))
+        return record["seq"]
+
+    def _current_leaf_hashes(self) -> list[str]:
+        # Always rehash what is actually stored, never trust the cache.
+        return [record_leaf_hash(record) for record in self.records]
 
     def root_hash(self) -> str:
-        current_hashes = [self._hash_record(record) for record in self.records]
-        return self._root_from_hashes(current_hashes)
+        return merkle_root(self._current_leaf_hashes())
 
-    def get_proof(self, index: int) -> list[tuple[str, str]]:
-        if index < 0 or index >= len(self.records):
+    def root_at(self, size: int) -> str:
+        """Root of the first ``size`` records (what the log looked like then)."""
+        if not 0 <= size <= len(self.records):
+            raise ValueError("size out of range")
+        return merkle_root(self._current_leaf_hashes()[:size])
+
+    def get_proof(self, index: int, size: int | None = None) -> list[str]:
+        """Inclusion proof for record ``index`` in the tree of ``size``
+        records (default: all). Check it with ``verify_proof``."""
+        size = len(self.records) if size is None else size
+        if not 0 <= size <= len(self.records):
+            raise ValueError("size out of range")
+        if not 0 <= index < size:
             raise IndexError("record index out of range")
+        return inclusion_proof(self._current_leaf_hashes()[:size], index)
 
-        proof = []
-        position = index
-        level = self._leaf_hashes
-        while len(level) > 1:
-            sibling_index = position - 1 if position % 2 else position + 1
-            if sibling_index >= len(level):
-                sibling_index = position
-            side = "left" if sibling_index < position else "right"
-            proof.append((side, level[sibling_index]))
-
-            next_level = []
-            for offset in range(0, len(level), 2):
-                left = level[offset]
-                right = level[offset + 1] if offset + 1 < len(level) else left
-                next_level.append(self._hash_parent(left, right))
-            level = next_level
-            position //= 2
-        return proof
+    def get_consistency_proof(self, old_size: int, new_size: int | None = None) -> list[str]:
+        new_size = len(self.records) if new_size is None else new_size
+        if not 0 <= new_size <= len(self.records):
+            raise ValueError("new_size out of range")
+        return consistency_proof(self._current_leaf_hashes()[:new_size], old_size)
 
     def verify_integrity(self) -> bool:
-        if len(self.records) != len(self._leaf_hashes):
+        """Self-check: records match the cached hashes, ``seq`` runs 0..n-1
+        and every ``prev_root`` matches the records before it.
+
+        This catches accidental or lazy edits. It does NOT catch an attacker
+        who rewrites the records and then redoes every hash, because every
+        value it compares against lives in the same object. Use RootAuditor.
+        """
+        current = self._current_leaf_hashes()
+        if current != self._leaf_hashes:
             return False
-        current_hashes = [self._hash_record(record) for record in self.records]
-        return (
-            current_hashes == self._leaf_hashes
-            and self._root_from_hashes(current_hashes)
-            == self._root_from_hashes(self._leaf_hashes)
-        )
+        for index, record in enumerate(self.records):
+            if record.get("seq") != index:
+                return False
+            if record.get("prev_root") != merkle_root(current[:index]):
+                return False
+        return True

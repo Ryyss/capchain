@@ -21,3 +21,22 @@ pip install -r requirements.txt
 ```shell
 python -m pytest
 ```
+
+## Tokens, Merkle log and root checker (Person 2)
+
+| File | What it does |
+| --- | --- |
+| `src/tokens.py` | HMAC-SHA256 capability tokens. Every field is signed (holder, fields, ops, expiry, parent). `verify()` keeps the reducer's call shape; `check()` also says which check failed; `narrow()` makes a smaller child token. |
+| `src/merkle_log.py` | Append-only access log on an RFC 6962 Merkle tree (`0x00` leaf / `0x01` node prefixes, no odd-node duplication). Standalone `verify_proof(leaf, index, proof, root, size)` and `verify_consistency(...)`. |
+| `src/auditor.py` | `RootAuditor`: keeps signed `(size, root)` checkpoints outside the log, refuses to sign a rewritten history, and `audit(log)` rebuilds roots from the records to catch edits, deletions and reorders. |
+| `src/naive.py` | The weak versions kept on purpose (unsigned tokens, the first Merkle log) so attacks can be shown working before the fix. |
+| `src/attacks.py` | Twelve scripted attacks, each run on the naive and the fixed version. |
+
+Print the naive-vs-fixed attack table:
+
+```shell
+python -m src.attacks
+```
+
+The full write-up (threat model, every change, attack results, architecture slide
+notes, limits) is in [`docs/person2-crypto-merkle.md`](docs/person2-crypto-merkle.md).
