@@ -123,3 +123,92 @@ def test_known_limit_edit_before_first_checkpoint_is_not_seen():
 def test_empty_key_refused():
     with pytest.raises(ValueError):
         RootAuditor(b"")
+
+
+# ------------------------------------------- signed entries (paper-style)
+
+
+from src.attacks import AGENT_MASTER_KEY, DEMO_STEPS, paper_style_checks  # noqa: E402
+from src.keyring import AgentKeyring  # noqa: E402
+
+
+@pytest.fixture
+def signed():
+    clock = FakeClock()
+    log = MerkleLog(clock=clock, keyring=AgentKeyring(AGENT_MASTER_KEY))
+    auditor = RootAuditor(KEY, clock=clock)
+    for step in DEMO_STEPS:
+        log.append(*step)
+        auditor.publish(log)
+    return log, auditor
+
+
+def test_signed_entries_verify(signed):
+    log, _ = signed
+    assert all("sig" in r for r in log.records)
+    assert paper_style_checks(log)
+
+
+def test_signatures_catch_an_edited_entry_without_the_checker(signed):
+    # Matches the paper: the editor has no agent keys, so edits show up even
+    # before the root checker looks. L1 in the attack table is for the
+    # toy's unsigned log.
+    log, _ = signed
+    log.records[2]["allowed"] = True
+    from src.attacks import _redo_fixed_caches
+
+    _redo_fixed_caches(log)
+    assert log.verify_integrity()
+    assert not log.verify_signatures()
+
+
+def test_entry_moved_to_another_agent_fails_signature(signed):
+    log, _ = signed
+    log.records[2]["actor"] = "pii_handler"
+    assert not log.verify_signatures()
+
+
+def test_other_master_key_cannot_check_or_forge(signed):
+    log, _ = signed
+    other = MerkleLog(keyring=AgentKeyring(b"attacker-master"))
+    other.records = log.records
+    assert not other.verify_signatures()
+
+
+def test_truncation_passes_paper_checks_but_not_checker(signed):
+    log, auditor = signed
+    del log.records[-2:]
+    del log._leaf_hashes[-2:]
+    assert paper_style_checks(log)
+    report = auditor.audit(log)
+    assert not report.ok and any("truncated" in p for p in report.problems)
+
+
+def test_rollback_and_regrow_passes_paper_checks_but_not_checker():
+    clock = FakeClock()
+    log = MerkleLog(clock=clock, keyring=AgentKeyring(AGENT_MASTER_KEY))
+    auditor = RootAuditor(KEY, clock=clock)
+    for step in DEMO_STEPS[:2]:
+        log.append(*step)
+        auditor.publish(log)
+    backup = ([dict(r) for r in log.records], list(log._leaf_hashes))
+    for step in DEMO_STEPS[2:]:
+        log.append(*step)
+        auditor.publish(log)
+    log.records, log._leaf_hashes = backup[0], backup[1]
+    log.append("planner", "read", "public_task", True)
+    log.append("planner", "write", "public_task", True)
+    assert len(log) == 4 and paper_style_checks(log)
+    assert not auditor.audit(log).ok
+    with pytest.raises(LogRewriteError):
+        auditor.publish(log)
+
+
+def test_verify_signatures_needs_keyring():
+    with pytest.raises(ValueError):
+        MerkleLog().verify_signatures()
+
+
+def test_empty_master_key_refused():
+    with pytest.raises(ValueError):
+        AgentKeyring(b"")

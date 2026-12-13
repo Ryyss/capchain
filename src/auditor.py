@@ -1,9 +1,11 @@
 """External root auditor: keeps signed roots outside the log.
 
-The paper says every ProvChain entry binds the previous root, but it never
-says where the roots are kept or who protects them. If the only copy of the
-root lives inside the log, an attacker who can rewrite the log can rewrite
-the root too, and ``MerkleLog.verify_integrity`` will still pass.
+In the paper every ProvChain entry is signed by its writer and binds the
+previous root, so a storage attacker can't edit an entry. But no signature
+covers how many entries there should be or what the latest root is: cut the
+last k entries off, or put back an older copy of the log, and every entry
+that is left still verifies. The paper says "CapChain provides detection of
+the resulting gap" (Section 3.1) but gives no mechanism. This is one.
 
 ``RootAuditor`` is that missing piece, in the style of a Certificate
 Transparency monitor:

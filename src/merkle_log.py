@@ -19,12 +19,14 @@ What changed from the first version (kept as ``src/naive.py:NaiveMerkleLog``):
 
 4. Each record carries ``seq`` and ``prev_root`` (the root of every earlier
    record), like the paper's ProvChain entry (op, h(data), tau_id,
-   prev_root, sigma).
+   prev_root, sigma). With an ``AgentKeyring`` each record is also signed
+   by the acting agent's key (the paper's sigma; HMAC stand-in for Ed25519).
 
 ``verify_integrity()`` is still here, but it is only a self-check: anyone
-who can edit the records can also redo the cached hashes. Rewrites are
-caught by ``src/auditor.py:RootAuditor``, which keeps signed roots outside
-this object.
+who can edit the records can also redo the cached hashes. Signed entries
+(``verify_signatures``) catch edits, but not entries cut off the end or a
+rollback to an old copy. Those are caught by ``src/auditor.py:RootAuditor``,
+which keeps signed (size, root) checkpoints outside this object.
 
 ``append(actor, action, field_name, allowed)`` and the ``records`` list keep
 the shape that ``src/reducer.py`` and the benchmark use.
@@ -223,10 +225,15 @@ def verify_consistency(
 class MerkleLog:
     """Append-only access log. Same call shape as before for the reducer."""
 
-    def __init__(self, clock: Callable[[], float] = time.time):
+    def __init__(self, clock: Callable[[], float] = time.time, keyring=None):
+        """``keyring`` (optional, an ``AgentKeyring``) signs every entry with
+        the acting agent's key, like the paper's per-entry signature. Without
+        it the log works as before, so ``MerkleLog()`` in the reducer and
+        tests is unchanged."""
         self.records: list[dict] = []
         self._leaf_hashes: list[str] = []  # cache; not a security boundary
         self._clock = clock
+        self._keyring = keyring
 
     def __len__(self) -> int:
         return len(self.records)
@@ -245,6 +252,8 @@ class MerkleLog:
             "timestamp": self._clock(),
             "prev_root": merkle_root(self._leaf_hashes),
         }
+        if self._keyring is not None:
+            record["sig"] = self._keyring.sign(actor, _signed_bytes(record))
         self.records.append(record)
         self._leaf_hashes.append(record_leaf_hash(record))
         return record["seq"]
@@ -295,3 +304,24 @@ class MerkleLog:
             if record.get("prev_root") != merkle_root(current[:index]):
                 return False
         return True
+
+    def verify_signatures(self) -> bool:
+        """Paper-style check: every entry carries a valid signature from the
+        agent named in it. Needs the keyring the log was created with.
+
+        This catches an edited entry (the editor has no agent keys). It does
+        NOT catch entries cut off the end, or a rollback to an earlier copy:
+        every entry that is left is still validly signed. RootAuditor's
+        signed (size, root) checkpoints catch those.
+        """
+        if self._keyring is None:
+            raise ValueError("this log was created without a keyring")
+        return all(
+            self._keyring.verify(record.get("actor"), _signed_bytes(record), record.get("sig"))
+            for record in self.records
+        )
+
+
+def _signed_bytes(record: dict[str, Any]) -> bytes:
+    """What an entry's signature covers: every field except the signature."""
+    return canonical_record_bytes({k: v for k, v in record.items() if k != "sig"})

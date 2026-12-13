@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from src.auditor import Checkpoint, RootAuditor
+from src.keyring import AgentKeyring
 from src.merkle_log import (
     MerkleLog,
     merkle_root,
@@ -33,6 +34,8 @@ from src.tokens import TokenManager
 
 TOKEN_KEY = b"demo-issuer-secret-key"
 AUDITOR_KEY = b"demo-auditor-secret-key"
+AGENT_MASTER_KEY = b"demo-agent-master-key"
+PAPER_CHECKS = "paper-style checks (signed entries + prev_root chain)"
 
 
 class FakeClock:
@@ -56,6 +59,9 @@ class AttackResult:
     naive_succeeded: bool
     fixed_succeeded: bool
     fixed_caught_by: str
+    # What the "before" column ran against: the naive version, or (for the
+    # truncation and rollback attacks) the paper-style checks alone.
+    baseline: str = "naive version"
 
 
 # ----------------------------------------------------- token attacks (T*)
@@ -257,7 +263,7 @@ def l4_duplicate_last_same_root() -> AttackResult:
     log.records.append(copy.deepcopy(log.records[-1]))
     log._leaf_hashes.append(record_leaf_hash(log.records[-1]))
     fixed_ok = log.root_hash() == root_before
-    return AttackResult("L4", "Add a duplicate entry without changing the root", "log editor",
+    return AttackResult("L4", "Add a duplicate entry, root stays the same", "log editor",
                         naive_ok, fixed_ok, "root changes (no odd-node duplication)")
 
 
@@ -312,6 +318,68 @@ def l6_swap_published_root() -> AttackResult:
                         naive_ok, report.ok, _first_problem(report))
 
 
+# ------------------------------------------- truncation and rollback (L7, L8)
+# These are the headline root-checker demos. The log here is the closest toy
+# to the paper: every entry is signed with the acting agent's key and binds
+# prev_root, so editing an entry is already caught by the signatures. What
+# no signature covers is how many entries there should be, or what the
+# latest root is. The paper says "CapChain provides detection of the
+# resulting gap" for a truncated log (Section 3.1) but gives no mechanism.
+
+
+DEMO_STEPS = [
+    ("planner", "read", "public_task", True),
+    ("planner", "write", "public_task", True),
+    ("planner", "read", "user_pii", False),          # refused: attacker wants this gone
+    ("planner", "read", "internal_api_key", False),  # refused: this too
+]
+
+
+def paper_style_checks(log: MerkleLog) -> bool:
+    """Everything a reader can check from the log alone, as in the paper."""
+    return log.verify_integrity() and log.verify_signatures()
+
+
+def _signed_log_with_auditor(steps=DEMO_STEPS):
+    clock = FakeClock()
+    log = MerkleLog(clock=clock, keyring=AgentKeyring(AGENT_MASTER_KEY))
+    auditor = RootAuditor(AUDITOR_KEY, clock=clock)
+    for step in steps:
+        log.append(*step)
+        auditor.publish(log)  # one checkpoint per append
+    return log, auditor, clock
+
+
+def l7_truncate_tail() -> AttackResult:
+    log, auditor, _ = _signed_log_with_auditor()
+    k = 2
+    del log.records[-k:]          # drop the two refused reads
+    del log._leaf_hashes[-k:]     # keep the cache tidy so the self-check passes
+    report = auditor.audit(log)
+    return AttackResult("L7", "Cut the last 2 entries off the log", "log editor",
+                        paper_style_checks(log), report.ok, _first_problem(report),
+                        PAPER_CHECKS)
+
+
+def l8_rollback_and_regrow() -> AttackResult:
+    steps = DEMO_STEPS
+    log, auditor, _ = _signed_log_with_auditor(steps[:2])
+    backup = (copy.deepcopy(log.records), list(log._leaf_hashes))  # old copy kept
+    for step in steps[2:]:
+        log.append(*step)
+        auditor.publish(log)
+    # Restore the old copy, then normal work carries on and fills the gap,
+    # so the log is the same length as before and every entry is honestly
+    # signed.
+    log.records, log._leaf_hashes = copy.deepcopy(backup[0]), list(backup[1])
+    log.append("planner", "read", "public_task", True)
+    log.append("planner", "write", "public_task", True)
+    report = auditor.audit(log)
+    return AttackResult("L8", "Roll back to an old copy, then keep writing", "log editor",
+                        paper_style_checks(log), report.ok, _first_problem(report),
+                        PAPER_CHECKS)
+
+
 ATTACKS: list[Callable[[], AttackResult]] = [
     t1_scope_escalation,
     t2_forged_token,
@@ -325,6 +393,8 @@ ATTACKS: list[Callable[[], AttackResult]] = [
     l4_duplicate_last_same_root,
     l5_fake_inclusion_proof,
     l6_swap_published_root,
+    l7_truncate_tail,
+    l8_rollback_and_regrow,
 ]
 
 
@@ -338,11 +408,14 @@ def _word(succeeded: bool) -> str:
 
 def main() -> None:
     rows = run_all()
-    print(f"{'ID':<4}{'Attack':<50}{'Naive':<11}{'Fixed':<9}Caught by")
+    print(f"{'ID':<4}{'Attack':<46}{'Before':<11}{'Fixed':<9}Caught by")
     print("-" * 110)
     for r in rows:
-        print(f"{r.attack_id:<4}{r.name:<50}{_word(r.naive_succeeded):<11}"
+        print(f"{r.attack_id:<4}{r.name:<46}{_word(r.naive_succeeded):<11}"
               f"{_word(r.fixed_succeeded):<9}{'' if r.fixed_succeeded else r.fixed_caught_by}")
+    print()
+    print("Before = the naive version for T1-L6, and the paper-style checks alone")
+    print("(signed entries + prev_root chain, no root checker) for L7-L8.")
 
 
 if __name__ == "__main__":
