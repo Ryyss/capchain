@@ -24,6 +24,9 @@ python -m pytest
 
 ## Tokens, Merkle log and root checker (Person 2)
 
+Teammates and coding agents: start with the one-page handover in
+[`docs/HANDOVER-person2.md`](docs/HANDOVER-person2.md) (call signatures, demo snippet, what's safe to change).
+
 | File | What it does |
 | --- | --- |
 | `src/tokens.py` | HMAC-SHA256 capability tokens. Every field is signed (holder, fields, ops, expiry, parent). `verify()` keeps the reducer's call shape; `check()` also says which check failed; `narrow()` makes a smaller child token. |
