@@ -44,3 +44,21 @@ python -m src.attacks
 
 The full write-up (threat model, every change, attack results, architecture slide
 notes, limits) is in [`docs/person2-crypto-merkle.md`](docs/person2-crypto-merkle.md).
+
+## Prompt injection and demo (Person 1)
+
+| File | What it does |
+| --- | --- |
+| `demo.py` | Story demo: Intake + Travel + a Malicious Scraper that reads a hotel page with a hidden prompt injection. Runs once on `BaselineStore`, once through CapChain (keyring log, auditor checkpoint after every step, refusal reasons). |
+| `src/injection.py` | Ten prompt-injection payloads (P0 control + P1-P9) run against baseline and CapChain. `fake_llm` simulates a model that obeys injected text, so results are repeatable. |
+| `src/reducer.py` | Now passes `op="read"/"write"` to `verify` (read-only tokens can't write) and keeps `last_reason` / `refusals` from `tm.check()`. `verify` and `append` calls and log records are unchanged. |
+| `tests/test_prompt_injection.py` | Every attack works on baseline and is blocked + recorded on CapChain; two known limits are tested explicitly. |
+
+```shell
+python demo.py
+python -m src.injection   # before/after table for the slides
+```
+
+Known limits shown on purpose: P6 (an agent that is allowed to write can still store a
+poisoned note; CapChain checks *who* writes, not *what*) and P7 (a holder can replay its
+own valid request until the token expires; no replay counter).
