@@ -62,3 +62,32 @@ python -m src.injection   # before/after table for the slides
 Known limits shown on purpose: P6 (an agent that is allowed to write can still store a
 poisoned note; CapChain checks *who* writes, not *what*) and P7 (a holder can replay its
 own valid request until the token expires; no replay counter).
+
+## Benchmark (Person 3)
+
+Compares the system with and without CapChain. The plot needs matplotlib, which
+is not in `requirements.txt`:
+
+```shell
+pip install matplotlib
+python -m bench.run_bench    # both attack suites -> attacks.csv
+python -m bench.proof_size   # Merkle proof size -> proof_size.csv, proof_size.png (about 40 s)
+python -m bench.overhead     # time per read and per checkpoint -> overhead.csv
+```
+
+Run these from the repo root. Results go to `bench/results/`.
+
+| Benchmark | Result |
+| --- | --- |
+| Attacks | All 23 succeed on the baseline; CapChain blocks 22. The exception is P7 (known limit). The harmless control P0 is not counted. |
+| Proof size | The longest proof is ceil(log2 N) hashes at all 52 log sizes tested: 10 hashes (320 bytes) for 1,024 records. |
+| Overhead | A CapChain read adds about 20-40 us with an empty log and 1-2 ms with 1,000 records. A checkpoint at 1,000 records takes about 10-17 ms. |
+
+Notes:
+
+- "Baseline" is the naive version for T1-L6, the paper's own checks without the root
+  checker for L7-L8, and unprotected shared state for P0-P9.
+- The `known_limit` column in `attacks.csv` explains P6 and P7.
+- Times are medians from one laptop and vary by up to about 2x between runs. They grow with
+  the log because this toy version rehashes it on every append and checkpoint; a Merkle
+  log can avoid that by saving subtree hashes.
