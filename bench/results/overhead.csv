@@ -1,0 +1,9 @@
+operation,log_size,median_us,repeats,calls_per_repeat
+baseline_read,,0.064,1000,1000
+token_check_only,,8.5,1000,1
+capchain_read,0,19.5,1000,1
+auditor_publish,0,17.5,1000,1
+capchain_read,100,120.3,1000,1
+auditor_publish,100,959.05,1000,1
+capchain_read,1000,1022.6,1000,1
+auditor_publish,1000,9541.2,1000,1
