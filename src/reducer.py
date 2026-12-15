@@ -25,8 +25,11 @@ class CapabilityReducer:
             return "refused"
         return check(token, agent_id, field_name, op).reason
 
-    def _note(self, allowed, token, agent_id, field_name, op) -> None:
-        self.last_reason = "ok" if allowed else self._reason(token, agent_id, field_name, op)
+    def _note(self, allowed, token, agent_id, field_name, op, reason=None) -> None:
+        if allowed:
+            self.last_reason = "ok"
+        else:
+            self.last_reason = reason or self._reason(token, agent_id, field_name, op)
         if not allowed:
             self.refusals.append({
                 "seq": len(self.merkle_log.records) - 1,
@@ -54,9 +57,14 @@ class CapabilityReducer:
         value: Any,
         token: dict,
     ) -> bool:
+        # Check provenance before the write: if the log was edited, reordered
+        # or had an old entry replayed onto it, refuse to build on top of it.
+        log_ok = self.merkle_log.verify_integrity()
         allowed = self.token_manager.verify(token, agent_id, field_name, op="write")
+        allowed = allowed and log_ok
         self.merkle_log.append(agent_id, "write", field_name, allowed)
-        self._note(allowed, token, agent_id, field_name, "write")
+        self._note(allowed, token, agent_id, field_name, "write",
+                   reason=None if log_ok else "log_integrity")
         if not allowed:
             return False
         state.fields[field_name] = value
