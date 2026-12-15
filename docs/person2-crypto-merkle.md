@@ -86,6 +86,7 @@ Output of `python -m src.attacks`:
 | L6 | Rewrite the log and swap the stored roots | succeeded | blocked | auditor: bad signature |
 | **L7** | **Cut the last 2 entries off a signed log** | **succeeded** (paper checks pass) | **blocked** | **auditor: truncated** |
 | **L8** | **Roll back a signed log to an old copy, then keep writing** | **succeeded** (paper checks pass) | **blocked** | **auditor: root mismatch** |
+| L9 | Replay an old signed entry at the end of the log | succeeded (signatures + root checker without integrity check) | blocked | auditor: publish refused (integrity) |
 
 **L7 and L8 (the headline).** The demo log is: planner reads `public_task`, planner
 writes `public_task`, planner is **refused** `user_pii`, planner is **refused**
@@ -175,7 +176,7 @@ verbatim) and `naive_verify_proof`. Same call shape, so
 
 ### `src/attacks.py` (new)
 
-The fourteen scripted attacks and the table printer. No AI model; every run gives the
+The fifteen scripted attacks and the table printer. No AI model; every run gives the
 same result.
 
 ### Tests (new files only)

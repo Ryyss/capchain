@@ -11,9 +11,11 @@ the resulting gap" (Section 3.1) but gives no mechanism. This is one.
 Transparency monitor:
 
 - ``publish(log)`` signs a checkpoint (size, root, time) with a key the log
-  never sees, and stores it in the auditor's own list. Before signing it asks
+  never sees, and stores it in the auditor's own list. Before signing it
+  checks the log's own seq/prev_root chain (``verify_integrity``), then asks
   the log for a consistency proof from the last checkpoint and checks it, so
-  it never signs a log that rewrote its history.
+  it never signs a log that rewrote its history or had an old entry
+  replayed onto it.
 - ``audit(log)`` replays the log's records and checks every checkpoint:
   the signature is valid, the log is at least that long, and the first
   ``size`` records still give the signed root.
@@ -107,8 +109,18 @@ class RootAuditor:
         records = log.records if size is None else log.records[:size]
         return merkle_root([record_leaf_hash(r) for r in records])
 
+    @staticmethod
+    def _check_integrity(log) -> None:
+        # Refuse to sign a log whose own chain is broken: an old signed entry
+        # replayed onto the end keeps a valid signature and only grows the
+        # log, so the size and consistency checks below pass, but its seq and
+        # prev_root no longer fit where it sits.
+        if not log.verify_integrity():
+            raise LogRewriteError("log fails its integrity check (seq/prev_root chain)")
+
     def publish(self, log) -> Checkpoint:
         """Sign the log's current state, after checking it only grew."""
+        self._check_integrity(log)
         size = len(log.records)
         root = self._replayed_root(log)
         previous = self.latest
