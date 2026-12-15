@@ -84,7 +84,8 @@ def print_summary(rows: list[dict]) -> None:
         if r["known_limit"]:
             print(f"  {r['id']} [{r['capchain_result']}] {r['known_limit']}")
     print("\nBaseline = naive version for T1-L6, the paper's own checks without the root")
-    print("checker for L7-L8, and unprotected shared state for P0-P9.")
+    print("checker for L7-L8, signed entries + the root checker without its integrity")
+    print("check for L9, and unprotected shared state for P0-P9.")
 
 
 def main() -> None:

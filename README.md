@@ -34,7 +34,7 @@ Teammates and coding agents: start with the one-page handover in
 | `src/auditor.py` | `RootAuditor`: keeps signed `(size, root)` checkpoints outside the log, refuses to sign a rewritten history, and `audit(log)` rebuilds roots from the records. Its main job: catch a log cut short or rolled back to an old copy, which per-entry signatures can't see. |
 | `src/keyring.py` | Per-agent keys that sign each log entry (stdlib HMAC stand-in for the paper's Ed25519), used with `MerkleLog(keyring=...)`. |
 | `src/naive.py` | The weak versions kept on purpose (unsigned tokens, the first Merkle log) so attacks can be shown working before the fix. |
-| `src/attacks.py` | Fourteen scripted attacks, each run before and after the fix. |
+| `src/attacks.py` | Fifteen scripted attacks, each run before and after the fix. |
 
 Print the before-vs-fixed attack table:
 
@@ -72,22 +72,26 @@ is not in `requirements.txt`:
 pip install matplotlib
 python -m bench.run_bench    # both attack suites -> attacks.csv
 python -m bench.proof_size   # Merkle proof size -> proof_size.csv, proof_size.png (about 40 s)
-python -m bench.overhead     # time per read and per checkpoint -> overhead.csv
+python -m bench.overhead     # time per read, write, checkpoint and integrity check -> overhead.csv (about 3 min)
 ```
 
 Run these from the repo root. Results go to `bench/results/`.
 
 | Benchmark | Result |
 | --- | --- |
-| Attacks | All 23 succeed on the baseline; CapChain blocks 22. The exception is P7 (known limit). The harmless control P0 is not counted. |
+| Attacks | All 24 succeed on the baseline; CapChain blocks 23. The exception is P7 (known limit). The harmless control P0 is not counted. |
 | Proof size | The longest proof is ceil(log2 N) hashes at all 52 log sizes tested: 10 hashes (320 bytes) for 1,024 records. |
-| Overhead | A CapChain read adds about 20-40 us with an empty log and 1-2 ms with 1,000 records. A checkpoint at 1,000 records takes about 10-17 ms. |
+| Overhead | A CapChain read adds about 20-40 us with an empty log and 1-2 ms with 1,000 records. A write or a checkpoint takes about 25-50 us with an empty log, 7-12 ms with 100 records and 0.7-1.3 s with 1,000, almost all of it the log integrity check. |
 
 Notes:
 
 - "Baseline" is the naive version for T1-L6, the paper's own checks without the root
-  checker for L7-L8, and unprotected shared state for P0-P9.
+  checker for L7-L8, signed entries + the root checker without its integrity check
+  for L9, and unprotected shared state for P0-P9.
 - The `known_limit` column in `attacks.csv` explains P6 and P7.
 - Times are medians from one laptop and vary by up to about 2x between runs. They grow with
   the log because this toy version rehashes it on every append and checkpoint; a Merkle
   log can avoid that by saving subtree hashes.
+- The integrity check that runs before every write and checkpoint is O(N^2) in this toy
+  version (about 4x slower each time the log doubles); a real log would verify only new
+  entries incrementally.
