@@ -212,3 +212,27 @@ def test_verify_signatures_needs_keyring():
 def test_empty_master_key_refused():
     with pytest.raises(ValueError):
         AgentKeyring(b"")
+
+
+def test_publish_refuses_log_with_replayed_entry():
+    """An old signed entry appended again keeps its signature and only grows
+    the log, but its seq/prev_root don't fit, so publish() must not sign."""
+    import copy
+
+    import pytest
+
+    from src.attacks import _signed_log_with_auditor
+    from src.auditor import LogRewriteError
+    from src.merkle_log import record_leaf_hash
+
+    log, auditor, _ = _signed_log_with_auditor()
+    before = len(auditor.checkpoints)
+    old = copy.deepcopy(log.records[0])
+    log.records.append(old)
+    log._leaf_hashes.append(record_leaf_hash(old))
+
+    assert log.verify_signatures()
+    assert not log.verify_integrity()
+    with pytest.raises(LogRewriteError, match="integrity"):
+        auditor.publish(log)
+    assert len(auditor.checkpoints) == before

@@ -1,5 +1,6 @@
 """Every scripted attack must succeed on its "before" baseline (the naive
-version, or the paper-style checks alone for L7/L8) and fail on the fixed
+version, the paper-style checks alone for L7/L8, or the root checker
+without its integrity check for L9) and fail on the fixed
 version. This is the table in docs/person2-crypto-merkle.md."""
 
 import pytest
@@ -19,6 +20,7 @@ EXPECTED_REASON = {
     "L6": "bad signature",
     "L7": "truncated",
     "L8": "root mismatch",
+    "L9": "publish refused",
 }
 
 
@@ -33,4 +35,4 @@ def test_attack_succeeds_on_naive_and_fails_on_fixed(attack):
 
 def test_attack_ids_are_unique():
     ids = [attack().attack_id for attack in ATTACKS]
-    assert len(ids) == len(set(ids)) == 14
+    assert len(ids) == len(set(ids)) == 15

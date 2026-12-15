@@ -13,7 +13,7 @@ notes: [`docs/person2-crypto-merkle.md`](person2-crypto-merkle.md).
 | `src/auditor.py` | Person 2 | `RootAuditor`: signed `(size, root)` checkpoints outside the log |
 | `src/keyring.py` | Person 2 | Per-agent keys that sign log entries (HMAC stand-in for Ed25519) |
 | `src/naive.py` | Person 2 | Weak "before" versions, for demos only |
-| `src/attacks.py` | Person 2 | 14 scripted attacks, before vs fixed |
+| `src/attacks.py` | Person 2 | 15 scripted attacks, before vs fixed |
 | `tests/test_tokens.py`, `test_merkle.py`, `test_auditor.py`, `test_attacks.py` | Person 2 | |
 | `src/reducer.py`, `src/state.py`, `tests/test_scenarios.py` | not touched | |
 

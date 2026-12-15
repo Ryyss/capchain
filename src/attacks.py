@@ -20,7 +20,7 @@ import copy
 from dataclasses import dataclass
 from typing import Callable
 
-from src.auditor import Checkpoint, RootAuditor
+from src.auditor import Checkpoint, LogRewriteError, RootAuditor
 from src.keyring import AgentKeyring
 from src.merkle_log import (
     MerkleLog,
@@ -380,6 +380,51 @@ def l8_rollback_and_regrow() -> AttackResult:
                         PAPER_CHECKS)
 
 
+# ------------------------------------------------ replayed log entry (L9)
+
+
+class _AuditorWithoutIntegrityCheck(RootAuditor):
+    """The root checker as it was before L9: no seq/prev_root check."""
+
+    @staticmethod
+    def _check_integrity(log) -> None:
+        return None
+
+
+def _replay_first_entry(log: MerkleLog) -> None:
+    # Copy entry #0 (honestly signed by its agent) and add it again at the
+    # end, with its real leaf hash, so the cached hashes still match.
+    old = copy.deepcopy(log.records[0])
+    log.records.append(old)
+    log._leaf_hashes.append(record_leaf_hash(old))
+
+
+def _publish_accepts(auditor: RootAuditor, log: MerkleLog) -> bool:
+    try:
+        auditor.publish(log)
+    except LogRewriteError:
+        return False
+    return True
+
+
+def l9_replay_old_entry() -> AttackResult:
+    # Before: signatures + the root checker without the integrity check.
+    log, _, clock = _signed_log_with_auditor()
+    before = _AuditorWithoutIntegrityCheck(AUDITOR_KEY, clock=clock)
+    before.publish(log)
+    _replay_first_entry(log)
+    naive_ok = log.verify_signatures() and _publish_accepts(before, log)
+
+    # Fixed: publish() refuses to sign the replayed log.
+    log, auditor, _ = _signed_log_with_auditor()
+    _replay_first_entry(log)
+    fixed_ok = log.verify_signatures() and _publish_accepts(auditor, log)
+    return AttackResult("L9", "Replay an old signed entry at the end", "log editor",
+                        naive_ok, fixed_ok,
+                        "auditor: publish refused (log fails integrity check)",
+                        "signed entries + root checker without the integrity check")
+
+
 ATTACKS: list[Callable[[], AttackResult]] = [
     t1_scope_escalation,
     t2_forged_token,
@@ -395,6 +440,7 @@ ATTACKS: list[Callable[[], AttackResult]] = [
     l6_swap_published_root,
     l7_truncate_tail,
     l8_rollback_and_regrow,
+    l9_replay_old_entry,
 ]
 
 
@@ -415,7 +461,8 @@ def main() -> None:
               f"{_word(r.fixed_succeeded):<9}{'' if r.fixed_succeeded else r.fixed_caught_by}")
     print()
     print("Before = the naive version for T1-L6, and the paper-style checks alone")
-    print("(signed entries + prev_root chain, no root checker) for L7-L8.")
+    print("(signed entries + prev_root chain, no root checker) for L7-L8,")
+    print("and signed entries + the root checker without its integrity check for L9.")
 
 
 if __name__ == "__main__":
