@@ -6,7 +6,7 @@ for Multi-Agent LLM Systems", *Applied Sciences* 16(15):7776, 2026.
 
 ## 1. Result in one paragraph
 
-Fourteen scripted attacks (six on tokens, eight on the log) all **succeed before the
+Fifteen scripted attacks (six on tokens, nine on the log) all **succeed before the
 fix and are blocked after it**. The fixed version adds: tokens where every field is
 under the HMAC tag (holder, fields, ops, expiry, parent), an RFC 6962 Merkle tree
 (leaf/node prefixes, no odd-node duplication), standalone `verify_proof` and
@@ -21,8 +21,7 @@ root checker.** The paper says "CapChain provides detection of the resulting gap
 for a truncated log (Section 3.1) but gives no mechanism for it; we provide one and
 test it.
 
-157 tests pass (`python -m pytest`). The reducer and the scenario tests were not
-changed and still pass.
+The whole project has 190 tests, all passing (`python -m pytest`).
 
 Run the table yourself:
 
