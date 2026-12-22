@@ -74,7 +74,7 @@ For a "before" demo: `CapabilityReducer(NaiveTokenManager(), NaiveMerkleLog())` 
 ## Run
 
 ```shell
-python -m pytest          # 157 tests
+python -m pytest          # 190 tests
 python -m src.attacks     # before-vs-fixed table; L7 = truncation, L8 = rollback
 ```
 
