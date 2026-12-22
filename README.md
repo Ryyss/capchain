@@ -10,7 +10,9 @@ and shared secret are not suitable for production use.
 
 ## Setup
 
-Use Python 3.11 or newer, then install the test dependency:
+Use Python 3.11 or newer. Open a terminal in this folder (the one with this README),
+then install the dependencies (pytest for the tests,
+matplotlib for the proof-size plot; the core code uses only the standard library):
 
 ```shell
 pip install -r requirements.txt
@@ -65,11 +67,9 @@ own valid request until the token expires; no replay counter).
 
 ## Benchmark (Person 3)
 
-Compares the system with and without CapChain. The plot needs matplotlib, which
-is not in `requirements.txt`:
+Compares the system with and without CapChain:
 
 ```shell
-pip install matplotlib
 python -m bench.run_bench    # both attack suites -> attacks.csv
 python -m bench.proof_size   # Merkle proof size -> proof_size.csv, proof_size.png (about 40 s)
 python -m bench.overhead     # time per read, write, checkpoint and integrity check -> overhead.csv (about 3 min)

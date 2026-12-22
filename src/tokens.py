@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable
 
 TOKEN_VERSION = 1
 DEFAULT_OPS = ("read", "write")
-
+    
 # Domain separation: a tag made for a token can never be confused with an
 # HMAC made with the same key for some other purpose (e.g. a log checkpoint).
 _MAC_DOMAIN = b"capchain-token-v1\x00"
